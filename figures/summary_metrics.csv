@@ -1,0 +1,6 @@
+,Logistic Regression,Random Forest
+F1-Score,0.1141,0.8391
+ROC-AUC,0.9722,0.9529
+PR-AUC,0.7189,0.8556
+Train Time (s),0.3255,9.2392
+Predict Time (s),0.0055,0.0744

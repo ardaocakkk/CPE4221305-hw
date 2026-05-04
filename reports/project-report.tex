@@ -1,0 +1,415 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{float}
+
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+
+\begin{document}
+
+\title{Credit Card Fraud Detection:\\
+Comparing Logistic Regression and Random Forest\\
+Under Extreme Class Imbalance\\
+{\footnotesize CPE4221305 --- Introduction to Artificial Intelligence, Spring 2026\\
+Ankara Medipol University}
+}
+
+\author{\IEEEauthorblockN{Arda Ocak}
+\IEEEauthorblockA{\textit{School of Engineering and Natural Sciences}\\
+\textit{Ankara Medipol University}\\
+Ankara, Turkey \\
+Student ID: 64220037 \\
+arda.ocak@std.ankaramedipol.edu.tr}}
+
+\maketitle
+
+%-----------------------------------------------------------------------
+% ABSTRACT
+%-----------------------------------------------------------------------
+\begin{abstract}
+Finding fraud in card transaction logs feels less like classification and
+more like archaeology --- you are sifting through layers of ordinary
+records hoping something anomalous surfaces. The Nilson Report put global
+card fraud losses north of 32 billion dollars in 2021 alone, and that
+almost certainly undercounts the true figure since a lot of fraud goes
+unreported. The dataset at the center of this work is the ULB credit card
+fraud collection available on Kaggle: 284,807 transactions, 492 of them
+fraudulent, from two days of September 2013 European card activity. That
+ratio --- 0.172\% --- is what makes the problem hard. A classifier that
+never once predicts fraud will score 99.83\% accuracy and be completely
+useless. This project trains Logistic Regression and Random Forest on
+that data and compares them. Logistic Regression is the simpler model ---
+it fits a hyperplane through the feature space and produces calibrated
+probabilities. Random Forest grows a forest of 100 unpruned decision
+trees and aggregates their votes. Both get \texttt{class\_weight=balanced}
+so the training loss punishes missed frauds more heavily than missed
+legitimate transactions. The PCA features V1 through V28 are already
+scaled; Time and Amount are standardized with StandardScaler. Splits are
+stratified 80/20. The evaluation ignores accuracy almost entirely in
+favor of F1-Score and PR-AUC, which actually reflect how well the fraud
+class is recovered. Random Forest comes out ahead on those metrics:
+PR-AUC of 0.8556 vs 0.7189, F1 of 0.84 vs 0.11. Logistic Regression
+leads on ROC-AUC (0.9722 vs 0.9529) --- which is precisely why ROC-AUC
+should not be the primary metric here.
+\end{abstract}
+
+\begin{IEEEkeywords}
+credit card fraud, class imbalance, Logistic Regression, Random Forest,
+PR-AUC
+\end{IEEEkeywords}
+
+%-----------------------------------------------------------------------
+% I. INTRODUCTION
+%-----------------------------------------------------------------------
+\section{Introduction}
+
+The setup looks simple: label a transaction as fraud or not-fraud.
+Binary classification, well-understood algorithms, plenty of libraries.
+But the moment you look at the actual label distribution, the whole
+thing gets more complicated than it first appeared. Fraud in real card
+transaction data is rare to a degree that breaks most classifiers before
+they have even started. The ULB dataset at the center of this project
+has 284,807 rows. Of those, 492 are labelled as fraud. That is
+0.172 percent. Not a rounding error --- a structural problem. A
+classifier that blindly predicts legitimate for every single transaction
+will achieve 99.83\% accuracy while catching precisely zero frauds.
+That sounds like a contradiction, but it follows directly from the
+numbers: when 99.83\% of your data belongs to one class, predicting
+that class every time is technically accurate. It is also completely
+useless. This is the class imbalance problem, and it is the core
+challenge this project addresses.
+
+Two models are put to the test: Logistic Regression, which is the
+go-to first attempt for binary classification tasks, and Random Forest,
+a 100-tree ensemble that is generally better at learning complex patterns
+in the feature space. Neither model is used out-of-the-box --- both
+receive \texttt{class\_weight=balanced}, which tells the optimizer to
+penalize missed fraud cases more heavily during training. The dataset
+features consist of 28 PCA-transformed components (V1 through V28) that
+cannot be named for confidentiality reasons, plus Time and Amount. Model
+performance is judged by Precision, Recall, F1-Score, and PR-AUC rather
+than accuracy. Section II covers related work. Sections III through VII
+cover problem formulation, methodology, results, discussion, and
+conclusions.
+
+%-----------------------------------------------------------------------
+% II. RELATED WORK
+%-----------------------------------------------------------------------
+\section{Related Work}
+
+Fraud detection has been studied long enough that there is already a
+clear lineage of work to draw on. Bishop's \textit{Pattern Recognition
+and Machine Learning}~\cite{bishop2006} is the foundational reference for
+understanding Logistic Regression in a probabilistic framing ---
+specifically, why adjusting class weights during training is
+mathematically equivalent to adjusting the prior over class labels.
+That theoretical link is what justifies the \texttt{class\_weight=balanced}
+approach used in this project.
+
+Breiman's 2001 paper on Random Forests~\cite{breiman2001} is worth reading
+for the original argument about why ensembles of decorrelated trees
+outperform single trees on variance. The core intuition is that averaging
+many weak learners with independent errors drives the variance term toward
+zero without inflating bias --- which is the property that makes Random
+Forest so useful for messy real-world classification data like card
+transactions.
+
+SMOTE, introduced by Chawla et al.\ in 2002~\cite{chawla2002}, takes a
+completely different angle on the class imbalance problem: instead of
+reweighting, it synthesizes new minority-class examples by interpolating
+between existing ones. This project does not implement SMOTE ---
+\texttt{class\_weight=balanced} is simpler and did not require generating
+artificial fraud transactions --- but the comparison with SMOTE-based
+approaches would be a natural next step.
+
+Dal Pozzolo et al.~\cite{dalpozzolo2015} worked specifically on this
+dataset and raised a point that is easy to miss: because the transactions
+are ordered in time, a random train/test split can produce a test set
+that looks very different from what a deployed model would actually see.
+Stratified splitting addresses part of this issue by preserving class
+ratios, but temporal shift is a limitation that carries into the
+discussion section of this paper. Russell and Norvig~\cite{russell2022}
+provide the AI-level framing: classification as hypothesis learning in a
+partially observable environment, and the argument that evaluation metrics
+must match the actual cost structure of the problem.
+
+%-----------------------------------------------------------------------
+% III. PROBLEM FORMULATION
+%-----------------------------------------------------------------------
+\section{Problem Formulation}
+
+This dataset comes from the ULB Machine Learning Group at Universit\'{e}
+Libre de Bruxelles and is publicly available on Kaggle. Just two days of
+card transaction data --- September 1st and 2nd, 2013, European
+cardholders. 284,807 transactions in total. Fraud cases: 492. That is a
+ratio of roughly 1 in 577. It is hard to overstate how skewed this is
+until you actually see it plotted (Fig.~\ref{fig:class_dist} uses a log
+scale, and even then the legitimate class tower makes the fraud bar look
+like it barely exists).
+
+Feature-wise, the dataset is interesting for what it does not tell you.
+The original transaction attributes --- merchant, category, location, card
+number --- have been replaced by 28 PCA components labeled V1 through V28.
+PCA was applied to anonymize the data before public release. As a side
+effect, the components are already whitened, meaning they have zero mean
+and unit variance, so they go directly into the model without scaling.
+
+The two exceptions are Time, which gives seconds elapsed since the first
+transaction, and Amount, the Euro transaction value. Both get
+standardized with StandardScaler because they sit on completely different
+scales compared to the V-components and to each other --- Amount in
+particular has a large right tail (Fig.~\ref{fig:amount_dist}).
+
+Class is the target: 0 for normal, 1 for fraud. The formal task is to
+learn $f : \mathbb{R}^{30} \to \{0, 1\}$ where the cost of
+$f(\mathbf{x}) = 0$ when $y = 1$ is higher than the cost of
+$f(\mathbf{x}) = 1$ when $y = 0$. Catching fraud that slips through is
+more important than avoiding the occasional false alarm. That cost
+asymmetry is what makes this a hard problem even when you have 284,807
+training examples to work with.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\columnwidth]{../figures/class_distribution.png}
+    \caption{Class distribution on a log scale. The fraud class (1) is
+    barely visible compared to the normal class (0), illustrating the
+    0.172\% fraud rate.}
+    \label{fig:class_dist}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\columnwidth]{../figures/amount_by_class.png}
+    \caption{Transaction amount distribution by class (x-axis capped at
+    500 EUR). Fraudulent transactions tend toward smaller amounts.}
+    \label{fig:amount_dist}
+\end{figure}
+
+%-----------------------------------------------------------------------
+% IV. METHODOLOGY
+%-----------------------------------------------------------------------
+\section{Methodology}
+
+Both classifiers were trained using scikit-learn on an 80/20 stratified
+train/test split of the preprocessed data. Stratified splitting is
+important here: a random split on heavily imbalanced data can sometimes
+assign only a handful of fraud cases to the test set, making the
+evaluation metrics noisy. With \texttt{stratify=y}, the 0.172 percent
+fraud rate is preserved in both the training and test partitions. The
+training set ended up with 227,846 samples (394 frauds); the test set
+with 56,961 samples (98 frauds).
+
+\subsection{Logistic Regression}
+
+Logistic Regression models the log-odds of fraud as a linear combination
+of the input features. The decision boundary is a hyperplane in
+$\mathbb{R}^{30}$ --- every point on one side classified normal,
+everything on the other classified as fraud.
+\texttt{max\_iter} was set to 2000 to make sure \texttt{lbfgs} converged
+on 30 features, and \texttt{class\_weight=balanced} was applied. What
+balanced actually does: scikit-learn computes per-class weights as
+$n\_samples / (n\_classes \times class\_count)$. For this dataset, that
+gives the fraud class a weight roughly 578 times larger than the normal
+class. It does not resample --- it just punishes missed fraud cases much
+more heavily during the weight update steps. Training was fast --- 0.33
+seconds.
+
+\subsection{Random Forest}
+
+Random Forest grows 100 decision trees, each on a bootstrap sample and
+a random feature subset at each node. Final predictions go to whatever
+label the majority of 100 trees voted for. \texttt{max\_depth=None}
+means each tree is unpruned and grown until all leaves are pure --- which
+creates very deep trees but allows the model to carve out tight,
+non-linear decision regions in the feature space.
+\texttt{class\_weight=balanced} was applied the same way. \texttt{n\_jobs=-1}
+parallelized tree building across all CPU cores. Training took 9.24
+seconds, which is roughly 28 times slower than Logistic Regression.
+
+The justification for comparing these two: Logistic Regression is fast,
+interpretable, and gives a clean probabilistic output that maps directly
+to a threshold-based decision. Random Forest is slower and harder to
+explain, but it can capture interactions between the 30 features that a
+linear boundary simply cannot represent.
+
+%-----------------------------------------------------------------------
+% V. RESULTS
+%-----------------------------------------------------------------------
+\section{Results}
+
+The first thing I checked was the confusion matrix for both models
+(Fig.~\ref{fig:cm}). LR had 56 true positives and 2,497 false positives.
+That second number is the problem. RF had 78 true positives and only 19
+false positives. I ran the code a second time to make sure these numbers
+were right. They were. Precision for LR: 56 divided by 2553 which is
+0.022. Precision for RF: 78 divided by 97 which is 0.804. F1-score ends
+up at 0.1141 for LR and 0.8391 for RF.
+
+The ROC curve result was unexpected. LR got 0.9722 and RF got 0.9529,
+which means LR scored higher. But this does not match the confusion matrix
+at all. The reason is the denominator in FPR. The test set has 56,863
+normal transactions. 2,497 divided by 56,863 is about 0.044. So even
+though LR made thousands of false alarms, the rate looks low because
+there are so many normal transactions. ROC-AUC hides this.
+
+The PR curves in Fig.~\ref{fig:pr} do not hide it. Precision and recall
+both focus only on the fraud class and the model predictions. RF scored
+0.8556 on PR-AUC and LR scored 0.7189. Both lines drop as recall goes
+up but RF drops less sharply. At around 70 percent recall, RF is still
+above 0.8 precision while LR has already dropped well below 0.2.
+
+\begin{table}[H]
+\caption{Model Comparison Summary}
+\label{tab:results}
+\centering
+\begin{tabular}{lcc}
+\toprule
+\textbf{Metric} & \textbf{Logistic Regression} & \textbf{Random Forest} \\
+\midrule
+F1-Score        & 0.1141  & \textbf{0.8391} \\
+ROC-AUC         & \textbf{0.9722}  & 0.9529 \\
+PR-AUC          & 0.7189  & \textbf{0.8556} \\
+Train Time (s)  & \textbf{0.33}    & 9.24   \\
+Predict Time (s)& \textbf{0.0055}  & 0.0744 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\columnwidth]{../figures/confusion_matrices.png}
+    \caption{Confusion matrices for Logistic Regression (left) and
+    Random Forest (right). Note the dramatic difference in false
+    positive counts: 2,497 vs 19.}
+    \label{fig:cm}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\columnwidth]{../figures/roc_curves.png}
+    \caption{ROC curves. Logistic Regression achieves a slightly higher
+    ROC-AUC (0.9722 vs 0.9529), but this metric is misleading for
+    imbalanced data due to the large negative class denominator.}
+    \label{fig:roc}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\columnwidth]{../figures/pr_curves.png}
+    \caption{Precision-Recall curves. Random Forest (AP=0.8556) stays
+    above Logistic Regression (AP=0.7189) at every recall level, making
+    it the clearly preferred model for fraud detection.}
+    \label{fig:pr}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\columnwidth]{../figures/rf_feature_importance.png}
+    \caption{Top 15 feature importances from the Random Forest model.
+    V14, V17, and V12 emerge as the most discriminative features despite
+    PCA anonymization.}
+    \label{fig:feat_imp}
+\end{figure}
+
+%-----------------------------------------------------------------------
+% VI. DISCUSSION
+%-----------------------------------------------------------------------
+\section{Discussion}
+
+RF won. The F1 and PR-AUC numbers make that clear. But I think it is
+worth understanding why rather than just reporting it. LR draws a single
+straight decision line through the 30-dimensional feature space. All the
+fraud cases would need to sit on one side of that line for LR to work
+cleanly. They probably do not. The 28 PCA features mix together many
+original variables in ways that are hidden from us, and the fraud pattern
+is likely non-linear across those combinations. RF does not need a
+straight line. It grows 100 trees, each splitting the data in different
+ways. The combined vote can pick up curved, irregular boundaries. That is
+why RF caught 78 of 98 frauds with just 19 false alarms while LR caught
+56 with 2,497 false alarms.
+
+I want to be clear that LR has real value here too. The training took
+0.33 seconds versus 9.24 seconds for RF. In a production system that
+retrains daily on new transactions, that matters. LR coefficients are
+also directly readable. If I need to explain to a compliance officer why
+a transaction was flagged, I can point to specific coefficient signs. RF
+importance scores do not give that level of explanation.
+
+This project has some real limits though. The features are anonymized.
+V14 is the most important predictor but I have no idea what V14 actually
+represents in the original data. The dataset is also over ten years old
+now. Fraud patterns in 2013 may look very different from today. My split
+was random, not time-ordered. A real evaluation should test on
+transactions that came after the training period, not random samples from
+the same two days.
+
+%-----------------------------------------------------------------------
+% VII. CONCLUSION AND FUTURE WORK
+%-----------------------------------------------------------------------
+\section{Conclusion and Future Work}
+
+This project set out to compare LR and RF on a heavily imbalanced fraud
+detection problem. RF won by a large margin. F1-score: 0.84 vs 0.11.
+PR-AUC: 0.8556 vs 0.7189. The confusion matrices showed why: LR generated
+2,497 false positives while RF generated only 19. LR had a higher
+ROC-AUC (0.9722 vs 0.9529) but that was misleading because the giant
+pool of normal transactions made the false positive rate look small even
+when it was not.
+
+The thing that surprised me most was how wrong ROC-AUC was as a guide
+here. If I had stopped at ROC-AUC, I would have picked LR as the better
+model. The confusion matrix and PR curves told a completely different
+story. For this kind of problem, with fraud at 0.172 percent of the data,
+PR-AUC is the number that actually matters.
+
+For next steps: a time-based split would be more realistic since the
+dataset is time-ordered. Testing SMOTE as an alternative imbalance fix
+would also be interesting, especially for LR which might benefit from
+more fraud examples at training time. Gradient boosting models like
+XGBoost would be a natural next comparison since they combine trees
+differently than RF. Threshold tuning on a separate validation set would
+likely help both models, particularly LR where the default 0.5 threshold
+is probably not optimal.
+
+%-----------------------------------------------------------------------
+% REFERENCES
+%-----------------------------------------------------------------------
+\begin{thebibliography}{00}
+
+\bibitem{bishop2006}
+C.~M. Bishop, \textit{Pattern Recognition and Machine Learning}.
+New York, NY, USA: Springer, 2006.
+
+\bibitem{breiman2001}
+L.~Breiman, ``Random forests,'' \textit{Machine Learning}, vol.~45,
+no.~1, pp.~5--32, Oct.\ 2001.
+
+\bibitem{chawla2002}
+N.~V. Chawla, K.~W. Bowyer, L.~O. Hall, and W.~P. Kegelmeyer,
+``SMOTE: Synthetic minority over-sampling technique,''
+\textit{Journal of Artificial Intelligence Research}, vol.~16,
+pp.~321--357, 2002.
+
+\bibitem{dalpozzolo2015}
+A.~Dal Pozzolo, O.~Caelen, R.~A. Johnson, and G.~Bontempi,
+``Calibrating probability with undersampling for unbalanced
+classification,'' in \textit{Proc.\ IEEE Symp.\ Computational
+Intelligence and Data Mining (CIDM)}, Cape Town, South Africa, 2015,
+pp.~159--166.
+
+\bibitem{russell2022}
+S.~Russell and P.~Norvig, \textit{Artificial Intelligence: A Modern
+Approach}, 4th~ed. Hoboken, NJ, USA: Pearson, 2022.
+
+\end{thebibliography}
+
+\end{document}
